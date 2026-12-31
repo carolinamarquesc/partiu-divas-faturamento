@@ -1,0 +1,438 @@
+import streamlit as st
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+from datetime import date
+import gspread
+from google.oauth2.service_account import Credentials
+
+st.set_page_config(
+    page_title="Partiu Divas | Faturamento & BI",
+    page_icon="💖",
+    layout="wide"
+)
+
+st.markdown("""
+    <style>
+    .stApp {
+        background: linear-gradient(135deg, #FFF5F8 0%, #FFFFFF 50%, #FFE6F0 100%);
+    }
+    h1, h2, h3 {
+        color: #D90452 !important;
+        font-family: 'sans-serif';
+    }
+    div[data-testid="stMetric"] {
+        background-color: #FFFFFF;
+        border-left: 5px solid #F40B63;
+        padding: 15px;
+        border-radius: 10px;
+        box-shadow: 0 4px 10px rgba(244, 11, 99, 0.08);
+    }
+    .stButton>button {
+        background-color: #F40B63;
+        color: white;
+        border-radius: 8px;
+        border: none;
+        font-weight: bold;
+    }
+    .stButton>button:hover {
+        background-color: #C2064D;
+        color: white;
+    }
+    </style>
+""", unsafe_allow_html=True)
+
+def check_password():
+    if "password_correct" not in st.session_state:
+        st.session_state["password_correct"] = False
+
+    if st.session_state["password_correct"]:
+        return True
+
+    col1, col2, col3 = st.columns([1, 1.5, 1])
+    with col2:
+        try:
+            st.image("logo.png", width=220)
+        except Exception:
+            st.markdown("## 💖 Partiu Divas")
+        st.subheader("Acesso Restrito - Gestão Financeira")
+        senha = st.text_input("Digite a senha administrativa:", type="password")
+        if st.button("Entrar no Painel", use_container_width=True):
+            if senha == st.secrets.get("SENHA_ADMIN", "divas2026"):
+                st.session_state["password_correct"] = True
+                st.rerun()
+            else:
+                st.error("Senha incorreta. Acesso negado.")
+    return False
+
+if not check_password():
+    st.stop()
+
+@st.cache_resource
+def conectar_sheets():
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive"
+    ]
+    creds = Credentials.from_service_account_info(
+        st.secrets["gcp_service_account"], scopes=scopes
+    )
+    client = gspread.authorize(creds)
+    return client.open("Partiu_Divas_Faturamento")
+
+try:
+    sheet = conectar_sheets()
+except Exception:
+    st.error("Erro ao conectar com o Google Sheets. Verifique as credenciais nos Secrets.")
+    st.stop()
+
+def carregar_aba(nome_aba):
+    ws = sheet.worksheet(nome_aba)
+    dados = ws.get_all_records()
+    return pd.DataFrame(dados)
+
+def calcular_idade(data_nasc_str, data_ref=None):
+    try:
+        nasc = pd.to_datetime(data_nasc_str, dayfirst=True).date()
+        ref = data_ref if data_ref else date.today()
+        return ref.year - nasc.year - ((ref.month, ref.day) < (nasc.month, nasc.day))
+    except Exception:
+        return None
+
+def faixa_etaria(idade):
+    if pd.isna(idade) or idade == "":
+        return "Não informada"
+    idade = int(idade)
+    if idade < 26:
+        return "18 a 25 anos"
+    elif idade < 36:
+        return "26 a 35 anos"
+    elif idade < 46:
+        return "36 a 45 anos"
+    elif idade < 56:
+        return "46 a 55 anos"
+    else:
+        return "56+ anos"
+
+col_logo, col_titulo = st.columns([1, 4])
+with col_logo:
+    try:
+        st.image("logo.png", width=150)
+    except Exception:
+        st.markdown("## 💖 Partiu Divas")
+with col_titulo:
+    st.title("Painel de Faturamento, Custos & BI")
+    st.caption("Gestão exclusiva Partiu Divas • Dados protegidos")
+
+df_viagens = carregar_aba("Viagens")
+df_divas = carregar_aba("Divas")
+df_vendas = carregar_aba("Vendas")
+df_custos = carregar_aba("Custos")
+
+aba_bi, aba_venda, aba_custo, aba_cadastros, aba_feedback = st.tabs([
+    "📊 Dashboard Power BI",
+    "💸 Nova Venda / Pagamento",
+    "🧾 Lançar Custos",
+    "👯‍♀️ Viagens & Divas",
+    "⭐ Pós-Viagem (Feedback)"
+])
+
+with aba_bi:
+    st.subheader("Filtros de Análise")
+    f_col1, f_col2 = st.columns(2)
+    
+    anos_disponiveis = sorted(list(set(df_vendas["Ano"].dropna().astype(str).tolist() + [str(date.today().year)])), reverse=True) if not df_vendas.empty else [str(date.today().year)]
+    with f_col1:
+        ano_sel = st.selectbox("Selecione o Ano:", ["Todos"] + anos_disponiveis)
+    
+    viagens_filtradas_lista = df_viagens["Nome_Viagem"].unique().tolist() if not df_viagens.empty else []
+    with f_col2:
+        viagem_sel = st.selectbox("Selecione a Viagem:", ["Todas"] + viagens_filtradas_lista)
+
+    v_df = df_vendas.copy()
+    c_df = df_custos.copy()
+    vg_df = df_viagens.copy()
+
+    if not v_df.empty:
+        v_df = v_df[v_df["Status"] != "Cancelado/Reembolsado"]
+        if ano_sel != "Todos":
+            v_df = v_df[v_df["Ano"].astype(str) == ano_sel]
+        if viagem_sel != "Todas":
+            v_df = v_df[v_df["Nome_Viagem"] == viagem_sel]
+
+    if not c_df.empty:
+        if ano_sel != "Todos":
+            c_df = c_df[c_df["Ano"].astype(str) == ano_sel]
+        if viagem_sel != "Todas":
+            c_df = c_df[c_df["Nome_Viagem"] == viagem_sel]
+
+    if not vg_df.empty:
+        if ano_sel != "Todos":
+            vg_df = vg_df[vg_df["Ano"].astype(str) == ano_sel]
+        if viagem_sel != "Todas":
+            vg_df = vg_df[vg_df["Nome_Viagem"] == viagem_sel]
+
+    faturamento_contratado = pd.to_numeric(v_df["Valor_A_Pagar"], errors="coerce").sum() if not v_df.empty else 0.0
+    total_recebido = pd.to_numeric(v_df["Valor_Pago"], errors="coerce").sum() if not v_df.empty else 0.0
+    total_a_receber = pd.to_numeric(v_df["Valor_Restante"], errors="coerce").sum() if not v_df.empty else 0.0
+    total_custos = pd.to_numeric(c_df["Valor_Custo"], errors="coerce").sum() if not c_df.empty else 0.0
+    lucro_liquido = faturamento_contratado - total_custos
+    margem = (lucro_liquido / faturamento_contratado * 100) if faturamento_contratado > 0 else 0.0
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Faturamento (Líquido Agência)", f"R$ {faturamento_contratado:,.2f}")
+    k2.metric("Já Recebido em Caixa", f"R$ {total_recebido:,.2f}")
+    k3.metric("Falta Receber (Pendente)", f"R$ {total_a_receber:,.2f}")
+    k4.metric("Custos Totais", f"R$ {total_custos:,.2f}")
+    k5.metric("Lucro Real", f"R$ {lucro_liquido:,.2f}", f"{margem:.1f}% margem")
+
+    st.divider()
+
+    if not v_df.empty:
+        paleta_divas = ["#F40B63", "#FF69B4", "#FFB6C1", "#C2064D", "#FF85A2"]
+
+        g1, g2 = st.columns(2)
+        with g1:
+            fat_viagem = v_df.groupby("Nome_Viagem")["Valor_A_Pagar"].sum().reset_index()
+            cust_viagem = c_df.groupby("Nome_Viagem")["Valor_Custo"].sum().reset_index() if not c_df.empty else pd.DataFrame(columns=["Nome_Viagem", "Valor_Custo"])
+            comp_df = pd.merge(fat_viagem, cust_viagem, on="Nome_Viagem", how="left").fillna(0)
+            comp_df["Lucro"] = comp_df["Valor_A_Pagar"] - comp_df["Valor_Custo"]
+
+            fig_viagem = go.Figure(data=[
+                go.Bar(name="Faturamento", x=comp_df["Nome_Viagem"], y=comp_df["Valor_A_Pagar"], marker_color="#F40B63"),
+                go.Bar(name="Custos", x=comp_df["Nome_Viagem"], y=comp_df["Valor_Custo"], marker_color="#9E9E9E"),
+                go.Bar(name="Lucro Líquido", x=comp_df["Nome_Viagem"], y=comp_df["Lucro"], marker_color="#00C853")
+            ])
+            fig_viagem.update_layout(title="Faturamento x Custos x Lucro por Viagem", barmode="group", plot_bgcolor="rgba(0,0,0,0)")
+            st.plotly_chart(fig_viagem, use_container_width=True)
+
+        with g2:
+            v_df["Mes_Ano"] = pd.to_datetime(v_df["Data_Lancamento"], dayfirst=True, errors="coerce").dt.strftime("%Y-%m")
+            mensal = v_df.groupby("Mes_Ano")["Valor_A_Pagar"].sum().reset_index().sort_values("Mes_Ano")
+            fig_mes = px.area(mensal, x="Mes_Ano", y="Valor_A_Pagar", title="Evolução Mensal de Vendas", markers=True, color_discrete_sequence=["#F40B63"])
+            fig_mes.update_layout(plot_bgcolor="rgba(0,0,0,0)")
+            st.plotly_chart(fig_mes, use_container_width=True)
+
+        g3, g4, g5 = st.columns(3)
+        with g3:
+            cat_diva = v_df.groupby("Tipo_Diva")["Valor_A_Pagar"].sum().reset_index()
+            fig_cat = px.pie(cat_diva, names="Tipo_Diva", values="Valor_A_Pagar", hole=0.45, title="Faturamento por Categoria de Diva", color_discrete_sequence=paleta_divas)
+            st.plotly_chart(fig_cat, use_container_width=True)
+
+        with g4:
+            pag_df = v_df.groupby("Forma_Pagamento")["Valor_A_Pagar"].sum().reset_index()
+            fig_pag = px.pie(pag_df, names="Forma_Pagamento", values="Valor_A_Pagar", hole=0.45, title="Formas de Pagamento", color_discrete_sequence=paleta_divas)
+            st.plotly_chart(fig_pag, use_container_width=True)
+
+        with g5:
+            if not c_df.empty:
+                cust_cat = c_df.groupby("Categoria_Custo")["Valor_Custo"].sum().reset_index()
+                fig_cust = px.bar(cust_cat, x="Valor_Custo", y="Categoria_Custo", orientation="h", title="Distribuição de Custos", color_discrete_sequence=["#D90452"])
+                fig_cust.update_layout(plot_bgcolor="rgba(0,0,0,0)")
+                st.plotly_chart(fig_cust, use_container_width=True)
+            else:
+                st.info("Nenhum custo lançado para o filtro selecionado.")
+
+        st.subheader("Perfil Etário das Divas & Ocupação")
+        p1, p2 = st.columns(2)
+        with p1:
+            v_df["Faixa_Etaria"] = v_df["Idade_Na_Viagem"].apply(faixa_etaria)
+            idades_num = pd.to_numeric(v_df["Idade_Na_Viagem"], errors="coerce").dropna()
+            if not idades_num.empty:
+                ic1, ic2, ic3 = st.columns(3)
+                ic1.metric("Idade Média", f"{idades_num.mean():.1f} anos")
+                ic2.metric("Mais Jovem", f"{int(idades_num.min())} anos")
+                ic3.metric("Mais Experiente", f"{int(idades_num.max())} anos")
+            faixa_cnt = v_df["Faixa_Etaria"].value_counts().reset_index()
+            faixa_cnt.columns = ["Faixa Etária", "Quantidade"]
+            fig_idade = px.bar(faixa_cnt, x="Faixa Etária", y="Quantidade", title="Público por Margem de Idade", color_discrete_sequence=["#F40B63"])
+            fig_idade.update_layout(plot_bgcolor="rgba(0,0,0,0)")
+            st.plotly_chart(fig_idade, use_container_width=True)
+
+        with p2:
+            if not vg_df.empty:
+                ocup = v_df.groupby("Nome_Viagem").size().reset_index(name="Vendidas")
+                ocup_df = pd.merge(vg_df[["Nome_Viagem", "Capacidade_Vagas"]], ocup, on="Nome_Viagem", how="left").fillna(0)
+                ocup_df["Ocupacao_%"] = (ocup_df["Vendidas"] / pd.to_numeric(ocup_df["Capacidade_Vagas"], errors="coerce") * 100).round(1)
+                st.write("**Ocupação de Vagas por Viagem:**")
+                st.dataframe(ocup_df, use_container_width=True, hide_index=True)
+    else:
+        st.info("Ainda não há vendas registradas para exibir os gráficos.")
+
+with aba_venda:
+    st.subheader("Registrar Reserva / Pagamento (Preenchimento Rápido)")
+    if df_viagens.empty or df_divas.empty:
+        st.warning("Cadastre pelo menos uma Viagem e uma Diva na aba 'Viagens & Divas' antes de lançar uma venda.")
+    else:
+        col_v1, col_v2 = st.columns(2)
+        with col_v1:
+            viagem_escolhida = st.selectbox("Viagem:", df_viagens["Nome_Viagem"].tolist())
+            info_viagem = df_viagens[df_viagens["Nome_Viagem"] == viagem_escolhida].iloc[0]
+            ano_viagem = info_viagem["Ano"]
+            valor_base = float(info_viagem["Valor_Base_Passagem"])
+
+            diva_escolhida = st.selectbox("Selecione a Diva:", df_divas["Nome"].tolist())
+            info_diva = df_divas[df_divas["Nome"] == diva_escolhida].iloc[0]
+            idade_calc = calcular_idade(info_diva["Data_Nascimento"])
+
+            ja_viajou = len(df_vendas[df_vendas["Nome_Diva"] == diva_escolhida]) > 0 if not df_vendas.empty else False
+            idx_cat = 1 if ja_viajou else 0
+            tipo_diva = st.selectbox(
+                "Categoria da Diva:",
+                ["Diva Comum", "Diva VIP", "Diva Aniversariante", "Diva Desconto Exclusivo"],
+                index=idx_cat
+            )
+
+        with col_v2:
+            valor_passagem = st.number_input("Valor da Passagem (R$):", value=valor_base, step=10.0)
+            desconto = st.number_input("Desconto (R$):", value=0.0, step=10.0)
+            valor_a_pagar = max(valor_passagem - desconto, 0.0)
+            st.info(f"**Valor Final da Agência:** R$ {valor_a_pagar:,.2f} | **Idade:** {idade_calc if idade_calc else 'N/D'} anos")
+
+            forma_pag = st.selectbox("Forma de Pagamento:", ["Pix", "Crédito 1x", "Crédito 2x", "Crédito 3x"])
+            taxa_repassada = st.number_input("Taxa Bancária Repassada à Cliente (R$):", value=0.0, step=5.0)
+            valor_pago = st.number_input("Valor Já Pago (R$):", value=valor_a_pagar, step=10.0)
+            valor_restante = max(valor_a_pagar - valor_pago, 0.0)
+
+        c_d1, c_d2, c_d3 = st.columns(3)
+        with c_d1:
+            data_1_pag = st.date_input("Data 1º Pagamento:", value=date.today())
+        with c_d2:
+            data_ult_pag = st.date_input("Data Último Pagamento:", value=date.today())
+        with c_d3:
+            status_default = "Pago" if valor_restante == 0 else "Sinal/Entrada"
+            status_pag = st.selectbox(
+                "Status:",
+                ["Pago", "Sinal/Entrada", "Pendente", "Cancelado/Reembolsado"],
+                index=["Pago", "Sinal/Entrada", "Pendente", "Cancelado/Reembolsado"].index(status_default)
+            )
+
+        if st.button("💾 Salvar Venda", use_container_width=True):
+            ws_vendas = sheet.worksheet("Vendas")
+            novo_id = len(df_vendas) + 1
+            nova_linha = [
+                novo_id,
+                date.today().strftime("%d/%m/%Y"),
+                int(ano_viagem),
+                viagem_escolhida,
+                diva_escolhida,
+                idade_calc if idade_calc else "",
+                tipo_diva,
+                valor_passagem,
+                desconto,
+                valor_a_pagar,
+                valor_pago,
+                valor_restante,
+                forma_pag,
+                taxa_repassada,
+                data_1_pag.strftime("%d/%m/%Y"),
+                data_ult_pag.strftime("%d/%m/%Y"),
+                status_pag,
+                "", "", ""
+            ]
+            ws_vendas.append_row(nova_linha)
+            st.success(f"Venda de {diva_escolhida} registrada com sucesso! Valor restante: R$ {valor_restante:,.2f}")
+            st.rerun()
+
+with aba_custo:
+    st.subheader("Registrar Custos da Viagem")
+    if df_viagens.empty:
+        st.warning("Cadastre uma viagem primeiro.")
+    else:
+        with st.form("form_custo"):
+            cc1, cc2 = st.columns(2)
+            with cc1:
+                viagem_c = st.selectbox("Viagem:", df_viagens["Nome_Viagem"].tolist())
+                ano_c = df_viagens[df_viagens["Nome_Viagem"] == viagem_c].iloc[0]["Ano"]
+                cat_custo = st.selectbox("Categoria do Custo:", ["Guia", "Alimentação", "Viagem de campo", "Transporte", "Ingressos", "Outros"])
+            with cc2:
+                desc_custo = st.text_input("Descrição (ex: Ônibus 46 lugares, Almoço grupo):")
+                val_custo = st.number_input("Valor do Custo (R$):", min_value=0.0, step=10.0)
+                data_custo = st.date_input("Data do Pagamento:", value=date.today())
+
+            if st.form_submit_button("💾 Salvar Custo"):
+                ws_custos = sheet.worksheet("Custos")
+                novo_id_c = len(df_custos) + 1
+                ws_custos.append_row([
+                    novo_id_c,
+                    data_custo.strftime("%d/%m/%Y"),
+                    int(ano_c),
+                    viagem_c,
+                    cat_custo,
+                    desc_custo,
+                    val_custo
+                ])
+                st.success("Custo adicionado com sucesso!")
+                st.rerun()
+
+with aba_cadastros:
+    col_cad1, col_cad2 = st.columns(2)
+    with col_cad1:
+        st.subheader("Cadastrar Nova Viagem")
+        with st.form("form_viagem"):
+            nome_v = st.text_input("Nome da Viagem (ex: Arraial do Cabo - Março):")
+            data_v = st.date_input("Data da Viagem:")
+            vagas_v = st.number_input("Capacidade de Vagas:", min_value=1, value=20)
+            valor_v = st.number_input("Valor Base da Passagem (R$):", min_value=0.0, step=10.0)
+            if st.form_submit_button("➕ Cadastrar Viagem"):
+                ws_v = sheet.worksheet("Viagens")
+                ws_v.append_row([
+                    len(df_viagens) + 1,
+                    data_v.year,
+                    data_v.month,
+                    nome_v,
+                    data_v.strftime("%d/%m/%Y"),
+                    vagas_v,
+                    valor_v
+                ])
+                st.success("Viagem cadastrada!")
+                st.rerun()
+
+    with col_cad2:
+        st.subheader("Cadastrar Nova Diva (Cadastro Único)")
+        with st.form("form_diva"):
+            nome_d = st.text_input("Nome Completo:")
+            nasc_d = st.date_input("Data de Nascimento:", min_value=date(1940, 1, 1), max_value=date.today())
+            contato_d = st.text_input("WhatsApp / Contato:")
+            if st.form_submit_button("➕ Cadastrar Diva"):
+                ws_d = sheet.worksheet("Divas")
+                ws_d.append_row([
+                    len(df_divas) + 1,
+                    nome_d,
+                    nasc_d.strftime("%d/%m/%Y"),
+                    contato_d
+                ])
+                st.success("Diva cadastrada na base!")
+                st.rerun()
+
+with aba_feedback:
+    st.subheader("Registro Rápido de Feedback")
+    if df_vendas.empty:
+        st.info("Nenhuma venda registrada ainda.")
+    else:
+        st.dataframe(
+            df_vendas[["ID_Venda", "Nome_Viagem", "Nome_Diva", "Valor_Restante", "Status", "Nota_Feedback", "Viajaria_Novamente", "O_Que_Melhorar"]],
+            use_container_width=True,
+            hide_index=True
+        )
+        with st.form("form_fb"):
+            id_venda_fb = st.selectbox("Selecione o ID da Venda para atualizar Feedback ou Pagamento Restante:", df_vendas["ID_Venda"].tolist())
+            novo_valor_pago = st.number_input("Atualizar Valor Total Pago (deixe 0 para não alterar):", min_value=0.0, step=10.0)
+            nota_fb = st.slider("Nota do Feedback (1 a 5):", 1, 5, 5)
+            viajaria_nov = st.selectbox("Viajaria Novamente?", ["Sim", "Não", "Talvez"])
+            melhorar = st.text_area("O que podemos melhorar?")
+            if st.form_submit_button("✅ Atualizar Registro"):
+                ws_vendas = sheet.worksheet("Vendas")
+                row_idx = int(df_vendas[df_vendas["ID_Venda"] == id_venda_fb].index[0]) + 2
+                if novo_valor_pago > 0:
+                    val_apagar = float(df_vendas.loc[df_vendas["ID_Venda"] == id_venda_fb, "Valor_A_Pagar"].values[0])
+                    restante = max(val_apagar - novo_valor_pago, 0.0)
+                    st_atual = "Pago" if restante == 0 else "Sinal/Entrada"
+                    ws_vendas.update_cell(row_idx, 11, novo_valor_pago)
+                    ws_vendas.update_cell(row_idx, 12, restante)
+                    ws_vendas.update_cell(row_idx, 17, st_atual)
+                ws_vendas.update_cell(row_idx, 18, nota_fb)
+                ws_vendas.update_cell(row_idx, 19, viajaria_nov)
+                ws_vendas.update_cell(row_idx, 20, melhorar)
+                st.success("Dados atualizados com sucesso!")
+                st.rerun()
